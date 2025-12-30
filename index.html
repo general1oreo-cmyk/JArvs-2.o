@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Atomic Ball: Mobile Force</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap');
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Orbitron', sans-serif; touch-action: none; }
+        
+        /* Forces the 3D Canvas to be visible above everything */
+        canvas { 
+            position: absolute; top: 0; left: 0; z-index: 10; 
+            pointer-events: none; /* Allows taps to go through to buttons */
+        }
+
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; pointer-events: none; }
+        #voice-terminal {
+            position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+            width: 85%; padding: 12px; background: rgba(0, 242, 255, 0.1);
+            border: 1px solid #00f2ff; color: #00f2ff; font-size: 10px;
+            text-align: center; letter-spacing: 2px; border-radius: 4px; pointer-events: auto;
+        }
+
+        #boot-screen { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; z-index: 1000; display: flex; justify-content: center; align-items: center; flex-direction: column; }
+        #boot-btn { background: #00f2ff; border: none; color: #000; font-family: 'Orbitron'; padding: 20px 40px; cursor: pointer; font-size: 18px; font-weight: bold; border-radius: 4px; box-shadow: 0 0 30px #00f2ff; pointer-events: auto; }
+        
+        #sensor-pod { position: absolute; bottom: 20px; right: 20px; width: 70px; height: 90px; border: 1px solid #00f2ff; border-radius: 5px; overflow: hidden; z-index: 5; opacity: 0.4; }
+        #webcam { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+        
+        #controls { position: absolute; bottom: 30px; left: 20px; z-index: 150; display: flex; flex-direction: column; gap: 8px; pointer-events: auto; }
+        .action-btn { background: rgba(0,0,0,0.8); border: 1px solid #00f2ff; color: #00f2ff; padding: 10px 15px; font-size: 9px; font-family: 'Orbitron'; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+    <div id="boot-screen">
+        <button id="boot-btn">INITIALIZE CORE</button>
+        <p style="color: #00f2ff; font-size: 9px; margin-top: 20px;">ENSURE HTTPS FOR CAMERA SYNC</p>
+    </div>
+
+    <div id="ui-layer">
+        <div id="voice-terminal">AWAITING NEURAL HANDSHAKE...</div>
+        <div id="controls">
+            <button class="action-btn" onclick="document.getElementById('file-input').click()">UPLOAD IMAGE</button>
+            <button id="reset-btn" class="action-btn" style="border-color:#ff3366; color:#ff3366">RESET</button>
+        </div>
+        <div id="sensor-pod"><video id="webcam" autoplay playsinline muted></video></div>
+    </div>
+
+    <input type="file" id="file-input" style="display:none" accept="image/*">
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        let scene, camera, renderer, particles, handLandmarker, video;
+        let sphereTargets, customTargets, activeTargets, positions;
+        const PARTICLE_COUNT = 45000; 
+        let lerpCenter = new THREE.Vector3(), smoothScale = 15, smoothZ = 120;
+        let rotX = 0, rotY = 0;
+
+        document.getElementById('boot-btn').onclick = async () => {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
+                video = document.getElementById('webcam');
+                video.srcObject = stream;
+                document.getElementById('boot-screen').style.display = 'none';
+                init();
+            } catch (err) {
+                alert("Camera Access Denied. Particles will still load in 'Touch Mode'.");
+                document.getElementById('boot-screen').style.display = 'none';
+                init();
+            }
+        };
+
+        async function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 2000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true }); // Faster performance
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(1); // Force 1:1 pixel ratio for mobile speed
+            document.body.appendChild(renderer.domElement);
+
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            sphereTargets = new Float32Array(PARTICLE_COUNT * 3);
+            customTargets = new Float32Array(PARTICLE_COUNT * 3);
+            
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                const r = Math.pow(Math.random(), 0.8) * 1.5;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+                sphereTargets[i3] = r * Math.sin(phi) * Math.cos(theta);
+                sphereTargets[i3+1] = r * Math.sin(phi) * Math.sin(theta);
+                sphereTargets[i3+2] = r * Math.cos(phi);
+            }
+            
+            activeTargets = sphereTargets;
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            
+            const mat = new THREE.PointsMaterial({ 
+                size: 0.2, 
+                color: 0x00f2ff, 
+                transparent: true, 
+                opacity: 0.8, 
+                blending: THREE.AdditiveBlending,
+                depthWrite: false 
+            });
+
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+
+            // Start Animation Loop Immediately so the ball is visible even without AI
+            animate();
+
+            // Load AI in background
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, delegate: "GPU" },
+                runningMode: "VIDEO", numHands: 1
+            });
+            document.getElementById('voice-terminal').innerText = "SYSTEM ACTIVE: CORE SYNCED";
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (handLandmarker && video && video.readyState >= 2) {
+                const res = handLandmarker.detectForVideo(video, performance.now());
+                if (res.landmarks && res.landmarks[0]) {
+                    const h = res.landmarks[0];
+                    lerpCenter.lerp(new THREE.Vector3((0.5 - h[9].x) * 400, (0.5 - h[9].y) * 300, 0), 0.15);
+                    const pinch = Math.hypot(h[4].x - h[8].x, h[4].y - h[8].y);
+                    smoothScale += (Math.max(1, Math.pow(pinch * 80, 2)) - smoothScale) * 0.15;
+                    rotY += ((0.5 - h[9].x) * 0.6 - rotY) * 0.1;
+                }
+            }
+            
+            camera.position.z = smoothZ;
+            particles.position.copy(lerpCenter);
+            particles.rotation.y = rotY;
+
+            const pos = particles.geometry.attributes.position;
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                pos.array[i3] += (activeTargets[i3] * smoothScale - pos.array[i3]) * 0.1;
+                pos.array[i3+1] += (activeTargets[i3+1] * smoothScale - pos.array[i3+1]) * 0.1;
+                pos.array[i3+2] += (activeTargets[i3+2] * smoothScale - pos.array[i3+2]) * 0.1;
+            }
+            pos.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        // Image Processing for "Target" formation
+        document.getElementById('file-input').onchange = (e) => {
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                const img = new Image();
+                img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    const ctx = canvas.getContext('2d');
+                    canvas.width = 128; canvas.height = 128;
+                    ctx.drawImage(img, 0, 0, 128, 128);
+                    const data = ctx.getImageData(0,0,128,128).data;
+                    let pts = [];
+                    for(let i=0; i<data.length; i+=4) {
+                        if((data[i]+data[i+1]+data[i+2])/3 > 50) {
+                            pts.push({x:((i/4)%128)/128-0.5, y:0.5-Math.floor((i/4)/128)/128});
+                        }
+                    }
+                    for(let i=0; i<PARTICLE_COUNT; i++) {
+                        const i3 = i*3; const p = pts[i%pts.length];
+                        customTargets[i3] = p.x * 12; customTargets[i3+1] = p.y * 12; customTargets[i3+2] = (Math.random()-0.5)*2;
+                    }
+                    activeTargets = customTargets;
+                };
+                img.src = ev.target.result;
+            };
+            reader.readAsDataURL(e.target.files[0]);
+        };
+        document.getElementById('reset-btn').onclick = () => activeTargets = sphereTargets;
+    </script>
+</body>
+</html>
